@@ -11,6 +11,8 @@ from typing import Any
 from btl.service import (
     compact_payload,
     run_analyze_claims,
+    run_audit_files,
+    run_batch,
     run_check_translation,
     run_cluster_origins,
     run_diff_editions,
@@ -25,6 +27,8 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "diff-editions": run_diff_editions,
     "cluster-origins": run_cluster_origins,
     "extract-and-rank": run_extract_and_rank,
+    "batch": run_batch,
+    "audit-files": run_audit_files,
     "warmup": run_warmup,
     "doctor": run_doctor,
 }
@@ -58,10 +62,16 @@ def build_parser() -> argparse.ArgumentParser:
             help="Read JSON request payload from stdin",
         )
         sp.add_argument("--full", action="store_true", help="Disable byte truncation")
+        sp.add_argument("--compact", action="store_true", help="Emit minified compact JSON")
         sp.add_argument("--json", action="store_true", help="Emit JSON output (default)")
         if cmd == "check-translation":
             sp.add_argument("--source-text")
             sp.add_argument("--translation-text")
+            sp.add_argument("--source-language", default="auto")
+            sp.add_argument("--target-language", default="auto")
+        elif cmd == "audit-files":
+            sp.add_argument("source_file", nargs="?")
+            sp.add_argument("translation_file", nargs="?")
             sp.add_argument("--source-language", default="auto")
             sp.add_argument("--target-language", default="auto")
         elif cmd == "analyze-claims":
@@ -120,6 +130,15 @@ def _load_payload(args: argparse.Namespace) -> dict[str, Any]:
             payload["before_language"] = args.before_language
         if "after_language" not in payload and getattr(args, "after_language", None):
             payload["after_language"] = args.after_language
+    elif args.command == "audit-files":
+        if getattr(args, "source_file", None):
+            payload.setdefault("source_file", args.source_file)
+        if getattr(args, "translation_file", None):
+            payload.setdefault("translation_file", args.translation_file)
+        if "source_language" not in payload and getattr(args, "source_language", None):
+            payload["source_language"] = args.source_language
+        if "target_language" not in payload and getattr(args, "target_language", None):
+            payload["target_language"] = args.target_language
     elif args.command == "extract-and-rank":
         if getattr(args, "claim", None):
             payload.setdefault("claim", args.claim)
@@ -139,7 +158,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         payload = _load_payload(args)
         result = HANDLERS[args.command](payload)
         bounded = compact_payload(result, full=bool(args.full))
-        sys.stdout.write(json.dumps(bounded, ensure_ascii=False, indent=2) + "\n")
+        indent = None if getattr(args, "compact", False) else 2
+        sys.stdout.write(json.dumps(bounded, ensure_ascii=False, indent=indent) + "\n")
         return 0
     except Exception as error:
         err_payload = {

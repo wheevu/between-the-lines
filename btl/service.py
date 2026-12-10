@@ -10,36 +10,26 @@ from pathlib import Path
 from typing import Any
 
 from btl import __version__
-from btl.claims import analyze_claims
-from btl.embeddings import LocalEmbedder
-from btl.extractor import fetch_batch
-from btl.fact_guard import audit_translations
-from btl.ledger_bridge import build_ledger_origins, build_ledger_packet
-from btl.lineage import cluster_origins
-from btl.provenance import diff_editions
-from btl.ranker import extract_and_rank
-from btl.types import (
-    ClaimInput,
-    DocumentInput,
-    OriginInputItem,
-    SearchQueryInput,
-    TranslationPairInput,
-)
 
 MAX_RESPONSE_BYTES = 9_500
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-_SHARED_EMBEDDER: LocalEmbedder | None = None
+_SHARED_EMBEDDER: Any = None
 
 
-def get_embedder() -> LocalEmbedder:
+def get_embedder():
     global _SHARED_EMBEDDER
     if _SHARED_EMBEDDER is None:
+        from btl.embeddings import LocalEmbedder
+
         _SHARED_EMBEDDER = LocalEmbedder()
     return _SHARED_EMBEDDER
 
 
 def run_check_translation(args: dict[str, Any]) -> dict[str, Any]:
+    from btl.fact_guard import audit_translations
+    from btl.types import TranslationPairInput
+
     raw_pairs = args.get("pairs")
     if not raw_pairs:
         if "source_text" in args and "translation_text" in args:
@@ -62,6 +52,9 @@ def run_check_translation(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_analyze_claims(args: dict[str, Any]) -> dict[str, Any]:
+    from btl.claims import analyze_claims
+    from btl.types import ClaimInput, SearchQueryInput
+
     text = args.get("text")
     if not isinstance(text, str) or not text.strip():
         raise ValueError("'text' must be a non-empty string.")
@@ -79,6 +72,8 @@ def run_analyze_claims(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_diff_editions(args: dict[str, Any]) -> dict[str, Any]:
+    from btl.provenance import diff_editions
+
     before_text = args.get("before_text")
     after_text = args.get("after_text")
     if not isinstance(before_text, str) or not isinstance(after_text, str):
@@ -93,6 +88,10 @@ def run_diff_editions(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_cluster_origins(args: dict[str, Any]) -> dict[str, Any]:
+    from btl.ledger_bridge import build_ledger_origins
+    from btl.lineage import cluster_origins
+    from btl.types import OriginInputItem
+
     raw_items = args.get("items") or []
     items = [OriginInputItem.model_validate(item) for item in raw_items]
     use_embeddings = bool(args.get("use_embeddings", False))
@@ -114,6 +113,11 @@ def run_cluster_origins(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_extract_and_rank(args: dict[str, Any]) -> dict[str, Any]:
+    from btl.extractor import fetch_batch
+    from btl.ledger_bridge import build_ledger_packet
+    from btl.ranker import extract_and_rank
+    from btl.types import DocumentInput
+
     claim = args.get("claim")
     if not isinstance(claim, str) or not claim.strip():
         raise ValueError("'claim' must be a non-empty string.")
@@ -165,6 +169,90 @@ def run_extract_and_rank(args: dict[str, Any]) -> dict[str, Any]:
     if embedder is not None:
         embedder.maybe_unload_idle()
     return result.model_dump(mode="json")
+
+
+def run_batch(args: dict[str, Any]) -> dict[str, Any]:
+    """Execute multiple BTL operations in a single Python process invocation."""
+    ops = args.get("operations")
+    if not isinstance(ops, list) or not (1 <= len(ops) <= 25):
+        raise ValueError("'operations' must be a list of 1 to 25 {op, payload} objects.")
+    dispatch = {
+        "check-translation": run_check_translation,
+        "analyze-claims": run_analyze_claims,
+        "diff-editions": run_diff_editions,
+        "cluster-origins": run_cluster_origins,
+        "extract-and-rank": run_extract_and_rank,
+        "audit-files": run_audit_files,
+        "doctor": run_doctor,
+    }
+    results: list[dict[str, Any]] = []
+    errors = 0
+    for idx, item in enumerate(ops):
+        if not isinstance(item, dict) or item.get("op") not in dispatch:
+            errors += 1
+            results.append({"index": idx, "op": item.get("op") if isinstance(item, dict) else None, "status": "error", "error": "Unsupported operation"})
+            continue
+        op_name = str(item["op"])
+        op_payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+        try:
+            res = dispatch[op_name](op_payload)
+            results.append({"index": idx, "op": op_name, "status": "ok", "result": res})
+        except Exception as exc:
+            errors += 1
+            results.append({"index": idx, "op": op_name, "status": "error", "error": str(exc)[:240]})
+    return {
+        "operation_count": len(ops),
+        "error_count": errors,
+        "results": results,
+    }
+
+
+def run_audit_files(args: dict[str, Any]) -> dict[str, Any]:
+    """Audit a local source file against a local translation file with executive drift verdict."""
+    src_raw = args.get("source_file")
+    tr_raw = args.get("translation_file")
+    if not isinstance(src_raw, str) or not isinstance(tr_raw, str):
+        raise ValueError("Provide both 'source_file' and 'translation_file'.")
+    src_path = Path(src_raw).expanduser().resolve()
+    tr_path = Path(tr_raw).expanduser().resolve()
+    if not src_path.is_file():
+        raise FileNotFoundError(f"Source file not found: {src_path}")
+    if not tr_path.is_file():
+        raise FileNotFoundError(f"Translation file not found: {tr_path}")
+    src_text = src_path.read_text(encoding="utf-8", errors="replace")
+    tr_text = tr_path.read_text(encoding="utf-8", errors="replace")
+
+    check = run_check_translation(
+        {
+            "source_text": src_text,
+            "translation_text": tr_text,
+            "source_language": args.get("source_language", "auto"),
+            "target_language": args.get("target_language", "auto"),
+        }
+    )
+    pairs = check.get("pairs") or []
+    pair_issues = []
+    for p in pairs:
+        if isinstance(p, dict):
+            pair_issues.extend(p.get("issues") or [])
+            if p.get("status") not in (None, "pass", "ok", "aligned", "verified"):
+                if not p.get("issues"):
+                    pair_issues.append({"kind": p.get("status"), "summary": p.get("explanation") or p.get("status")})
+    summary = check.get("summary") or {}
+    flagged = int(summary.get("flagged_pairs", 0) or summary.get("mismatch_pairs", 0) or 0)
+    has_drift = bool(pair_issues) or flagged > 0 or any(
+        isinstance(p, dict) and (p.get("numeric_mismatches") or p.get("missing_in_translation") or p.get("added_in_translation") or p.get("severity") in ("high", "critical", "medium"))
+        for p in pairs
+    )
+    verdict = "drift" if has_drift else "pass"
+    return {
+        "source_file": str(src_path),
+        "translation_file": str(tr_path),
+        "verdict": verdict,
+        "issue_count": len(pair_issues),
+        "summary": summary,
+        "pairs": pairs,
+    }
 
 
 def run_warmup(_: dict[str, Any] | None = None) -> dict[str, Any]:

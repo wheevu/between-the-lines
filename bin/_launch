@@ -12,7 +12,10 @@ resolve_python() {
     printf '%s\n' "$BTL_PYTHON"
     return
   fi
-  for venv_py in "$REPO_ROOT/.venv/bin/python3" "$REPO_ROOT/api/.venv/bin/python3"; do
+  for venv_py in \
+    "$REPO_ROOT/.venv/bin/python3" \
+    "$REPO_ROOT/api/.venv/bin/python3" \
+    "$HOME/.pyenv/versions/3.11.8/bin/python3"; do
     if [ -x "$venv_py" ]; then
       printf '%s\n' "$venv_py"
       return
@@ -30,4 +33,4 @@ resolve_python() {
 
 PYTHON_BIN="$(resolve_python)"
 export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
-exec "$PYTHON_BIN" -m "$MODULE" "$@"
+exec "$PYTHON_BIN" -B -m "$MODULE" "$@"
