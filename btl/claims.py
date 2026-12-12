@@ -83,10 +83,11 @@ def verify_claim_grounding(
         )
 
     # A reversed standalone still carries the same number set, so compare each
-    # clear before/after change (values, direction, units) as a multiset:
-    # equivalent pairs match in any order, and a standalone stating only some
-    # source pairs is partial, not conflicting. Any standalone pair with no
-    # equivalent source pair (reversed values/direction/units) conflicts.
+    # clear before/after change (values, direction, units, subject) as a
+    # multiset: equivalent pairs match in any order, and a standalone stating
+    # only some source pairs is partial, not conflicting. Any standalone pair
+    # with no equivalent source pair (reversed values/direction/units, or a
+    # different named subject) conflicts.
     src_changes = extract_quantitative_changes(claim.source_quote, language)
     standalone_changes = extract_quantitative_changes(claim.standalone_claim, language)
     if src_changes and standalone_changes:
@@ -143,7 +144,8 @@ def _changes_equivalent(
     standalone: QuantitativeChange, source: QuantitativeChange
 ) -> bool:
     return (
-        standalone.before == source.before
+        not (standalone.subject and source.subject and standalone.subject != source.subject)
+        and standalone.before == source.before
         and standalone.after == source.after
         and (
             standalone.direction is None
@@ -167,6 +169,8 @@ def _change_conflicts(
     standalone: QuantitativeChange, source: QuantitativeChange
 ) -> list[str]:
     conflicts: list[str] = []
+    if standalone.subject and source.subject and standalone.subject != source.subject:
+        conflicts.append(f"subject {standalone.subject} != source {source.subject}")
     if standalone.before != source.before:
         conflicts.append(f"before value {standalone.before} != source {source.before}")
     if standalone.after != source.after:

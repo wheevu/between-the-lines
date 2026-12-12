@@ -370,6 +370,37 @@ _CHANGE_SEPARATORS = {
     Language.VIETNAMESE: re.compile(r"\b(?:và|trong khi|còn|nhưng)\b|;", re.I),
     Language.KOREAN: re.compile(r"[,;]|고\s|며\s|지만"),
 }
+# A pair's subject is the nearest subject token before it in its own clause:
+# clause boundaries stop the scan from reaching a previous clause's subject.
+_SUBJECT_SEPARATORS = {
+    Language.ENGLISH: re.compile(r"\b(?:and|while|whereas|but)\b|;|,", re.I),
+    Language.VIETNAMESE: re.compile(r"\b(?:và|trong khi|còn|nhưng)\b|;|,", re.I),
+    Language.KOREAN: re.compile(r"[,;]|고\s|며\s|지만|면서|는데"),
+}
+_SUBJECT_SKIP = {
+    Language.ENGLISH: frozenset(
+        {
+            "a", "an", "the", "has", "have", "had", "is", "was", "were", "are",
+            "been", "being", "did", "does", "do", "also", "then", "now", "recently",
+            "overall", "finally", "meanwhile", "still", "just", "already",
+        }
+    ),
+    Language.VIETNAMESE: frozenset(
+        {"đã", "đang", "sẽ", "có", "được", "bị", "là", "vừa", "mới", "cũng", "rồi", "các", "những", "một"}
+    ),
+    Language.KOREAN: frozenset({"또한", "그리고", "또", "이미", "방금", "최근"}),
+}
+_SUBJECT_PRONOUNS = {
+    Language.ENGLISH: frozenset(
+        {
+            "it", "its", "this", "that", "these", "those", "they", "them", "he", "she",
+            "we", "you", "i", "there", "his", "her", "their", "our", "my", "your",
+        }
+    ),
+    Language.VIETNAMESE: frozenset({"nó", "đó", "họ", "chúng", "tôi"}),
+    Language.KOREAN: frozenset({"그", "그것", "이것", "저것", "그들", "이", "저"}),
+}
+_KO_SUBJECT_PARTICLES = ("에서는", "으로는", "에서", "으로", "부터", "까지", "은", "는", "이", "가", "의", "로", "을", "를")
 _MAX_DIRECTION_GAP = 60
 
 
@@ -424,6 +455,7 @@ class QuantitativeChange(NamedTuple):
     before_unit: str = ""
     after_unit: str = ""
     direction: str | None = None
+    subject: str = ""
 
 
 def _direction_tokens(segment: str, language: Language) -> list[tuple[int, int, str]]:
@@ -484,6 +516,45 @@ def _change_value(raw_number: str, raw_unit: str | None, language: Language) -> 
     return _normalize_number(raw_number, language, multiplier), unit
 
 
+def _normalize_subject_token(token: str, language: Language) -> str:
+    normalized = unicodedata.normalize("NFKC", token).casefold()
+    if language is Language.KOREAN:
+        for particle in _KO_SUBJECT_PARTICLES:
+            if normalized.endswith(particle) and len(normalized) > len(particle):
+                return normalized[: -len(particle)]
+        return normalized
+    if language is Language.ENGLISH and len(normalized) > 3 and normalized.endswith("s"):
+        if not normalized.endswith(("ss", "us", "is")):
+            normalized = normalized[:-1]
+    return normalized
+
+
+def _clause_subject(segment: str, pair_start: int, language: Language) -> str:
+    """Nearest subject token before a pair, within the same clause.
+
+    Direction verbs and auxiliaries between subject and pair are skipped;
+    a pronoun ("it fell from ...") names no subject and yields "".
+    """
+    clause_start = 0
+    for match in _SUBJECT_SEPARATORS[language].finditer(segment[:pair_start]):
+        clause_start = match.end()
+    tokens = list(re.finditer(r"[^\W\d_]+", segment[clause_start:pair_start]))
+    decrease, increase = CHANGE_DIRECTION[language]
+    for match in reversed(tokens):
+        raw = match.group(0)
+        normalized = _normalize_subject_token(raw, language)
+        if not normalized:
+            continue
+        if normalized in _SUBJECT_PRONOUNS[language]:
+            return ""
+        if normalized in _SUBJECT_SKIP[language]:
+            continue
+        if decrease.search(raw) or increase.search(raw):
+            continue
+        return normalized
+    return ""
+
+
 def extract_quantitative_changes(text: str, language: Language) -> list[QuantitativeChange]:
     """Extract clear directional before/after changes with local direction.
 
@@ -530,7 +601,14 @@ def extract_quantitative_changes(text: str, language: Language) -> list[Quantita
             if not after_unit and before_unit:
                 after_unit = before_unit
             changes.append(
-                QuantitativeChange(before, after, before_unit, after_unit, direction)
+                QuantitativeChange(
+                    before,
+                    after,
+                    before_unit,
+                    after_unit,
+                    direction,
+                    _clause_subject(segment, match.start(), language),
+                )
             )
     return changes
 

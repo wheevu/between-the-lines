@@ -235,6 +235,69 @@ def test_multi_pair_reorder_is_equivalent_but_reversal_conflicts(
     assert _grounded(source, reversed_first, language).grounded is False
 
 
+@pytest.mark.parametrize(
+    ("language", "source", "swapped", "paraphrase", "reordered", "partial", "partial_swapped"),
+    [
+        (
+            "en",
+            "Revenue rose from 10% to 20% and costs fell from 8% to 4%.",
+            "Costs rose from 10% to 20% and revenue fell from 8% to 4%.",
+            "Revenue increased from 10% to 20% and costs decreased from 8% to 4%.",
+            "Costs fell from 8% to 4% and revenue rose from 10% to 20%.",
+            "Revenue rose from 10% to 20%.",
+            "Costs rose from 10% to 20%.",
+        ),
+        (
+            "vi",
+            "Doanh thu tăng từ 10% lên 20% và chi phí giảm từ 8% xuống 4%.",
+            "Chi phí tăng từ 10% lên 20% và doanh thu giảm từ 8% xuống 4%.",
+            "Doanh thu đã tăng từ 10% lên 20% và chi phí đã giảm từ 8% xuống 4%.",
+            "Chi phí giảm từ 8% xuống 4% và doanh thu tăng từ 10% lên 20%.",
+            "Doanh thu tăng từ 10% lên 20%.",
+            "Chi phí tăng từ 10% lên 20%.",
+        ),
+        (
+            "ko",
+            "수익은 10%에서 20%로 증가했고 비용은 8%에서 4%로 감소했다.",
+            "비용은 10%에서 20%로 증가했고 수익은 8%에서 4%로 감소했다.",
+            "수익은 10%에서 20%로 늘었고 비용은 8%에서 4%로 줄었다.",
+            "비용은 8%에서 4%로 감소했고 수익은 10%에서 20%로 증가했다.",
+            "수익은 10%에서 20%로 증가했다.",
+            "비용은 10%에서 20%로 증가했다.",
+        ),
+    ],
+)
+def test_swapped_subjects_with_same_values_conflict(
+    language: str,
+    source: str,
+    swapped: str,
+    paraphrase: str,
+    reordered: str,
+    partial: str,
+    partial_swapped: str,
+) -> None:
+    # Same value pairs and directions, but each pair is now owned by the
+    # other subject: a subject-blind multiset comparison would pass this.
+    check = _grounded(source, swapped, language)
+    assert check.grounded is False
+    assert any("quantitative change conflicts" in reason for reason in check.reasons)
+    assert any("subject" in reason for reason in check.reasons)
+    # Controls: exact, synonym paraphrase, clause reordering, and a correct
+    # partial single-pair claim stay grounded.
+    assert _grounded(source, source, language).grounded is True
+    assert _grounded(source, paraphrase, language).grounded is True
+    assert _grounded(source, reordered, language).grounded is True
+    assert _grounded(source, partial, language).grounded is True
+    # A single pair attributed to the wrong subject conflicts on its own.
+    assert _grounded(source, partial_swapped, language).grounded is False
+
+
+def test_subjectless_pair_does_not_block_grounding() -> None:
+    source = "Revenue rose from 10% to 20%."
+    # No subject named on the claim side: nothing to disagree with.
+    assert _grounded(source, "It rose from 10% to 20%.").grounded is True
+
+
 def test_diff_editions_tracks_numbers_dates_negation_modality_and_legal_state() -> None:
     before = (
         "According to reports, police are investigating a 10 billion won allegation "
