@@ -7,6 +7,7 @@ import unicodedata
 from collections import Counter
 from decimal import Decimal, InvalidOperation
 from difflib import SequenceMatcher
+from typing import NamedTuple
 
 from btl.language import resolve_language
 from btl.types import (
@@ -297,6 +298,72 @@ LEGAL_RANK = {
     LegalState.FINDING: 5,
 }
 
+# Clear quantitative changes only: an explicit direction plus a from/to pair
+# (EN "fell from A to B"), "từ A xuống/lên B" (VI), or "A에서 B로" + direction
+# verb (KO). Ranges and plain number lists carry no direction and never match.
+_CHANGE_NUMBER = r"\d[\d.,]*"
+_CHANGE_UNIT = r"[A-Za-z%][A-Za-z%-]*"
+_KO_CHANGE_UNIT = r"(?:[A-Za-z%]+|원|명|개|건|달러|억|만|조|천|초|분|시간|일|월|년)"
+EN_CHANGE_PAIR = re.compile(
+    rf"\bfrom\s+(?P<before>{_CHANGE_NUMBER})(?:\s*(?P<before_unit>{_CHANGE_UNIT}))?"
+    rf"\s+to\s+(?P<after>{_CHANGE_NUMBER})(?:\s*(?P<after_unit>{_CHANGE_UNIT}))?"
+)
+EN_CHANGE_PAIR_REVERSED = re.compile(
+    rf"\bto\s+(?P<after>{_CHANGE_NUMBER})(?:\s*(?P<after_unit>{_CHANGE_UNIT}))?"
+    rf"\s+from\s+(?P<before>{_CHANGE_NUMBER})(?:\s*(?P<before_unit>{_CHANGE_UNIT}))?"
+)
+VI_CHANGE_PAIR = re.compile(
+    rf"\btừ\s+(?P<before>{_CHANGE_NUMBER})(?:\s*(?P<before_unit>{_CHANGE_UNIT}))?"
+    rf"\s+(?P<middle>xuống|lên|đến|tới)\s+(?P<after>{_CHANGE_NUMBER})"
+    rf"(?:\s*(?P<after_unit>{_CHANGE_UNIT}))?",
+    re.I,
+)
+KO_CHANGE_PAIR = re.compile(
+    rf"(?P<before>{_CHANGE_NUMBER})(?P<before_unit>{_KO_CHANGE_UNIT})?\s*(?:에서|부터)\s*"
+    rf"(?P<after>{_CHANGE_NUMBER})(?P<after_unit>{_KO_CHANGE_UNIT})?\s*(?:으로|로)(?![가-힣])"
+)
+CHANGE_DIRECTION = {
+    Language.ENGLISH: (
+        re.compile(
+            r"\b(?:fell|fall(?:s|ing|en)?|decreas(?:e|es|ed|ing)|drop(?:s|ped|ping)?|"
+            r"declin(?:e|es|ed|ing)|reduc(?:e|es|ed|ing|tion))\b",
+            re.I,
+        ),
+        re.compile(
+            r"\b(?:rose|ris(?:e|es|ing|en)|increas(?:e|es|ed|ing)|grew|grow(?:s|ing)?|"
+            r"climb(?:s|ed|ing)?|jump(?:s|ed|ing)?)\b",
+            re.I,
+        ),
+    ),
+    Language.VIETNAMESE: (
+        re.compile(r"\b(?:giảm|hạ)\b", re.I),
+        re.compile(r"\b(?:tăng|leo)\b", re.I),
+    ),
+    Language.KOREAN: (
+        re.compile(r"(?:감소|줄었|줄어|떨어졌|떨어지|하락)"),
+        re.compile(r"(?:증가|늘었|늘어|올랐|올라|상승)"),
+    ),
+}
+# Words that follow a unitless value in prose ("80 in April") are not units.
+_CHANGE_NON_UNITS = {
+    Language.ENGLISH: frozenset(
+        {
+            "a", "an", "and", "as", "at", "by", "during", "for", "from", "in", "into",
+            "of", "on", "or", "over", "since", "than", "the", "then", "to", "until",
+            "with", "within",
+        }
+    ),
+    Language.VIETNAMESE: frozenset(
+        {
+            "đến", "hay", "khi", "lúc", "sau", "trước", "tới", "từ", "lên", "trong",
+            "vào", "xuống", "và",
+        }
+    ),
+    Language.KOREAN: frozenset(),
+}
+# Split on sentence punctuation except a dot flanked by digits (1.2 to 0.8).
+_CHANGE_SEGMENT_BOUNDARY = re.compile(r"(?<![0-9])[.!?;]+|[.!?;]+(?![0-9])|\n+")
+
 
 def extract_number_anchors(text: str, language: Language) -> set[str]:
     return set(_extract_numbers(text, language))
@@ -339,6 +406,100 @@ def detect_legal_state(text: str, language: Language) -> LegalState | None:
         if pattern.search(text):
             return state
     return None
+
+
+class QuantitativeChange(NamedTuple):
+    """One clear before/after quantitative change with normalized values."""
+
+    before: str
+    after: str
+    before_unit: str = ""
+    after_unit: str = ""
+    direction: str | None = None
+
+
+def _change_direction(segment: str, language: Language) -> str | None:
+    decrease, increase = CHANGE_DIRECTION[language]
+    has_decrease = bool(decrease.search(segment))
+    has_increase = bool(increase.search(segment))
+    if has_decrease != has_increase:
+        return "decrease" if has_decrease else "increase"
+    return None
+
+
+def _change_value(raw_number: str, raw_unit: str | None, language: Language) -> tuple[str, str]:
+    unit = (raw_unit or "").casefold().strip()
+    if unit in _CHANGE_NON_UNITS[language]:
+        unit = ""
+    multiplier = Decimal(1)
+    for pattern, scale in SCALE_UNITS[language]:
+        if pattern.match(unit):
+            multiplier = scale
+            unit = ""
+            break
+    return _normalize_number(raw_number, language, multiplier), unit
+
+
+def extract_quantitative_changes(text: str, language: Language) -> list[QuantitativeChange]:
+    """Extract clear directional before/after changes, one per sentence segment.
+
+    A segment qualifies only with both an explicit from/to-style pair and an
+    unambiguous direction (verb, or VI xuống/lên). Ranges, lists, and segments
+    naming both directions yield nothing, so callers do not guess.
+    """
+    changes: list[QuantitativeChange] = []
+    for segment in _CHANGE_SEGMENT_BOUNDARY.split(text):
+        if not segment.strip():
+            continue
+        direction: str | None = None
+        matches: list[re.Match[str]] = []
+        if language is Language.ENGLISH:
+            direction = _change_direction(segment, language)
+            if direction is None:
+                continue
+            matches = [
+                *EN_CHANGE_PAIR.finditer(segment),
+                *EN_CHANGE_PAIR_REVERSED.finditer(segment),
+            ]
+        elif language is Language.VIETNAMESE:
+            matches = list(VI_CHANGE_PAIR.finditer(segment))
+            if len(matches) != 1:
+                continue
+            decrease, increase = CHANGE_DIRECTION[language]
+            has_decrease = bool(decrease.search(segment))
+            has_increase = bool(increase.search(segment))
+            if has_decrease != has_increase:
+                direction = "decrease" if has_decrease else "increase"
+            elif not has_decrease:
+                middle = matches[0].group("middle").casefold()
+                if middle in {"xuống", "lên"}:
+                    direction = "decrease" if middle == "xuống" else "increase"
+            if direction is None:
+                continue
+        else:
+            direction = _change_direction(segment, language)
+            if direction is None:
+                continue
+            matches = list(KO_CHANGE_PAIR.finditer(segment))
+        # A segment naming two pairs is ambiguous: yield nothing rather than
+        # silently comparing only the first (documented multi-change boundary).
+        if len(matches) != 1:
+            continue
+        match = matches[0]
+        before, before_unit = _change_value(
+            match.group("before"), match.group("before_unit"), language
+        )
+        after, after_unit = _change_value(
+            match.group("after"), match.group("after_unit"), language
+        )
+        if not before_unit and after_unit:
+            before_unit = after_unit
+        if not after_unit and before_unit:
+            after_unit = before_unit
+        changes.append(
+            QuantitativeChange(before, after, before_unit, after_unit, direction)
+        )
+    return changes
 
 
 def anchor_quote(quote: str, text: str) -> str | None:

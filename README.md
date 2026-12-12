@@ -9,7 +9,7 @@ Built to run standalone from the shell or directly inside agent research workflo
 ## Capabilities
 
 - **`check_translation`**: Deterministic EN/VI/KO translation drift audits covering numbers and scales (`억`/`만`/`천`/`조`, `tỷ`/`triệu`/`nghìn`, Vietnamese decimal `,`/`.`), negation and polarity equivalents, modality shifts (`asserted` vs `uncertain`/`future`/`denied`), legal-stage drift (`allegation` < `investigation` < `filing` < `ruling` < `finding`), attribution loss, and quote anchoring.
-- **`analyze_claims`**: Offset-preserving EN/VI/KO sentence segmentation, facet extraction, candidate claim grounding verification, and search-query anchor checking.
+- **`analyze_claims`**: Offset-preserving EN/VI/KO sentence segmentation, facet extraction, candidate claim grounding verification (including single clear quantitative before/after changes: values, direction, and units), and search-query anchor checking.
 - **`diff_editions`**: Deterministic revision diffing across `number`, `date`, `negation`, `name`, `modality`, `legal_state`, and `terminology` with SHA-256 provenance digests.
 - **`cluster_origins`**: Cross-script wire, agency, and institution alias resolution (`Reuters`/`로이터`, `Yonhap`/`연합뉴스`, `WMO`/`세계기상기구`, `VNA`/`TTXVN`, etc.), acronym bridging, near-duplicate excerpt clustering, optional local E5 similarity, and `research_ledger` `origin` batch emission.
 - **`extract_and_rank`**: SSRF-safe public HTML extraction (`trafilatura`) and pre-fetched document chunking, near-duplicate tagging, publisher-capped top-K ranking via lazy `intfloat/multilingual-e5-small` (with deterministic lexical fallback and 5-minute idle memory unload), and `candidate`-only `research_ledger` packet emission.
@@ -40,6 +40,7 @@ python3 -m pip install -e '.[dev]'
 - All five tools are local and make no remote LLM calls.
 - `extract_and_rank` fetches only public HTTP(S) HTML/text URLs (blocking private/loopback/link-local IPs across redirects, 2 MB cap) when `urls` are supplied; `published_at_unverified` reports raw page metadata rather than confirmed publication dates.
 - Emitted `research_ledger` evidence items are always `status: "candidate"`. Downstream verification and publication remain owned by the calling agent and `research_ledger`.
+- Quantitative-change grounding in `analyze_claims` covers only a single clear directional change stated in both `source_quote` and `standalone_claim` (EN `fell from A to B`, VI `từ A xuống/lên B`, KO `A에서 B로` with a direction verb). Ranges, lists, partial paraphrases without a before/after pair, and quotes with multiple changes are not compared by this rule.
 
 ## Verification
 

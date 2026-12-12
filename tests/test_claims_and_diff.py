@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import pytest
+
 from btl.claims import analyze_claims
+from btl.fact_guard import extract_quantitative_changes
 from btl.provenance import canonicalize_url, diff_editions
-from btl.types import ClaimInput, EditionDiffCategory, SearchQueryInput
+from btl.service import run_analyze_claims
+from btl.types import ClaimInput, EditionDiffCategory, Language, SearchQueryInput
 
 
 def test_analyze_claims_validates_grounding_and_query_anchors() -> None:
@@ -48,6 +52,138 @@ def test_analyze_claims_validates_grounding_and_query_anchors() -> None:
     assert res.query_checks[0].passed is True
     assert res.query_checks[1].passed is False
     assert "27" in res.query_checks[1].missing_anchors
+
+
+@pytest.mark.parametrize(
+    ("language", "source", "reversed_claim", "paraphrase"),
+    [
+        (
+            "en",
+            "Median request latency fell from 120 ms to 80 ms.",
+            "Median request latency rose from 80 ms to 120 ms.",
+            "Median request latency decreased from 120 ms to 80 ms.",
+        ),
+        (
+            "vi",
+            "Độ trễ trung vị của yêu cầu giảm từ 120 ms xuống 80 ms.",
+            "Độ trễ trung vị của yêu cầu tăng từ 80 ms lên 120 ms.",
+            "Độ trễ trung vị của yêu cầu đã giảm từ 120 ms xuống 80 ms.",
+        ),
+        (
+            "ko",
+            "요청 지연 시간의 중앙값은 120ms에서 80ms로 감소했다.",
+            "요청 지연 시간의 중앙값은 80ms에서 120ms로 증가했다.",
+            "요청 지연 시간의 중앙값은 120ms에서 80ms로 줄어들었다.",
+        ),
+    ],
+)
+def test_reversed_quantitative_change_is_not_grounded(
+    language: str, source: str, reversed_claim: str, paraphrase: str
+) -> None:
+    def check(standalone: str):
+        claim = ClaimInput(id="c1", source_quote=source, standalone_claim=standalone)
+        return analyze_claims(source, language=language, claims=[claim]).claim_checks[0]  # type: ignore[arg-type]
+
+    reversed_check = check(reversed_claim)
+    assert reversed_check.grounded is False
+    assert any("quantitative change conflicts" in reason for reason in reversed_check.reasons)
+    # Correct paraphrases (synonym direction, same before/after/units) stay grounded.
+    assert check(paraphrase).grounded is True
+    assert check(source).grounded is True
+
+
+def test_swapped_values_and_unit_conflict_are_not_grounded() -> None:
+    source = "Median request latency fell from 120 ms to 80 ms."
+
+    def check(standalone: str):
+        claim = ClaimInput(id="c1", source_quote=source, standalone_claim=standalone)
+        return analyze_claims(source, language="en", claims=[claim]).claim_checks[0]
+
+    # Same direction word, values swapped.
+    assert check("Median request latency fell from 80 ms to 120 ms.").grounded is False
+    # Same values and direction, different unit.
+    assert check("Median request latency fell from 120 s to 80 s.").grounded is False
+    # Partial paraphrase without a before/after pair is not flagged by this rule.
+    assert check("Median request latency fell to 80 ms.").grounded is True
+    # Service callable (repo entrypoint) agrees on the reversed EN case.
+    result = run_analyze_claims(
+        {
+            "text": source,
+            "language": "en",
+            "claims": [
+                {
+                    "id": "c1",
+                    "source_quote": source,
+                    "standalone_claim": "Median request latency rose from 80 ms to 120 ms.",
+                }
+            ],
+        }
+    )
+    assert result["claim_checks"][0]["grounded"] is False
+
+
+@pytest.mark.parametrize(
+    ("language", "source", "reordered"),
+    [
+        (
+            "en",
+            "The program operates in 12 provinces and 80 hospitals.",
+            "The program operates in 80 hospitals and 12 provinces.",
+        ),
+        (
+            "vi",
+            "Chương trình hoạt động tại 12 tỉnh và 80 bệnh viện.",
+            "Chương trình hoạt động tại 80 bệnh viện và 12 tỉnh.",
+        ),
+        (
+            "ko",
+            "프로그램은 12개 주와 80개 병원에서 운영된다.",
+            "프로그램은 80개 병원에서 운영되며 12개 주에서도 운영된다.",
+        ),
+    ],
+)
+def test_reordered_unrelated_list_stays_grounded(
+    language: str, source: str, reordered: str
+) -> None:
+    claim = ClaimInput(id="c1", source_quote=source, standalone_claim=reordered)
+    res = analyze_claims(source, language=language, claims=[claim])  # type: ignore[arg-type]
+    assert res.claim_checks[0].grounded is True
+
+
+def _grounded(source: str, standalone: str, language: str = "en"):
+    claim = ClaimInput(id="c1", source_quote=source, standalone_claim=standalone)
+    return analyze_claims(source, language=language, claims=[claim]).claim_checks[0]  # type: ignore[arg-type]
+
+
+def test_decimal_change_and_risk_word_are_not_misread() -> None:
+    # Decimal points must not split the sentence (1.2 to 0.8).
+    source = "Median request latency fell from 1.2 seconds to 0.8 seconds."
+    reversed_claim = "Median request latency rose from 0.8 seconds to 1.2 seconds."
+    decreased = "Median request latency decreased from 1.2 seconds to 0.8 seconds."
+    assert _grounded(source, reversed_claim).grounded is False
+    assert _grounded(source, decreased).grounded is True
+    # 'risk' is not the direction verb 'rise'.
+    source = "The risk-linked latency fell from 120 ms to 80 ms."
+    reversed_claim = "The risk-linked latency rose from 80 ms to 120 ms."
+    decreased = "The risk-linked latency decreased from 120 ms to 80 ms."
+    assert _grounded(source, reversed_claim).grounded is False
+    assert _grounded(source, decreased).grounded is True
+
+
+def test_preposition_after_unitless_value_is_not_a_unit() -> None:
+    source = "Median request latency fell from 120 ms to 80 ms."
+    in_total = "Median request latency fell from 120 to 80 in total."
+    during_review = "Median request latency fell from 120 to 80 during the review."
+    assert _grounded(source, in_total).grounded is True
+    assert _grounded(source, during_review).grounded is True
+
+
+def test_two_pairs_in_one_sentence_are_not_compared() -> None:
+    source = "Latency fell from 120 ms to 80 ms and errors fell from 10 to 5."
+    assert extract_quantitative_changes(source, Language.ENGLISH) == []
+    check = _grounded(source, "Latency rose from 80 ms to 120 ms and errors fell from 10 to 5.")
+    assert check.grounded is True
+    assert not any("quantitative change" in reason for reason in check.reasons)
 
 
 def test_diff_editions_tracks_numbers_dates_negation_modality_and_legal_state() -> None:

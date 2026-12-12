@@ -11,6 +11,7 @@ from btl.fact_guard import (
     detect_modality,
     extract_number_anchors,
     extract_ordered_numbers,
+    extract_quantitative_changes,
     has_attribution,
     has_future_plan,
     has_negation,
@@ -79,6 +80,43 @@ def verify_claim_grounding(
             "standalone_claim introduces numbers absent from source_quote: "
             f"{', '.join(invented_numbers)}"
         )
+
+    # A reversed standalone still carries the same number set, so compare the
+    # single clear before/after change (values, direction, units) directly.
+    # Runs only when both sides state exactly one such change; partial
+    # paraphrases, lists, and multi-change quotes are left to other checks.
+    src_changes = extract_quantitative_changes(claim.source_quote, language)
+    standalone_changes = extract_quantitative_changes(claim.standalone_claim, language)
+    if len(src_changes) == 1 and len(standalone_changes) == 1:
+        src_change = src_changes[0]
+        standalone_change = standalone_changes[0]
+        conflicts: list[str] = []
+        if standalone_change.before != src_change.before:
+            conflicts.append(
+                f"before value {standalone_change.before} != source {src_change.before}"
+            )
+        if standalone_change.after != src_change.after:
+            conflicts.append(
+                f"after value {standalone_change.after} != source {src_change.after}"
+            )
+        if (
+            standalone_change.direction is not None
+            and src_change.direction is not None
+            and standalone_change.direction != src_change.direction
+        ):
+            conflicts.append(
+                f"direction {standalone_change.direction} != source {src_change.direction}"
+            )
+        for label, standalone_unit, src_unit in (
+            ("before", standalone_change.before_unit, src_change.before_unit),
+            ("after", standalone_change.after_unit, src_change.after_unit),
+        ):
+            if standalone_unit and src_unit and standalone_unit != src_unit:
+                conflicts.append(f"{label} unit {standalone_unit} != source {src_unit}")
+        if conflicts:
+            reasons.append(
+                "quantitative change conflicts with source_quote: " + "; ".join(conflicts)
+            )
 
     if has_negation(claim.source_quote, language) != has_negation(
         claim.standalone_claim, language
