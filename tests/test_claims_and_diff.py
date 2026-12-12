@@ -178,12 +178,61 @@ def test_preposition_after_unitless_value_is_not_a_unit() -> None:
     assert _grounded(source, during_review).grounded is True
 
 
-def test_two_pairs_in_one_sentence_are_not_compared() -> None:
+def test_two_pairs_in_one_sentence_compare_by_local_direction() -> None:
+    # Panel case: reversing the first clause of a two-pair sentence conflicts,
+    # even though the second pair (and its direction) is unchanged.
     source = "Latency fell from 120 ms to 80 ms and errors fell from 10 to 5."
-    assert extract_quantitative_changes(source, Language.ENGLISH) == []
+    changes = extract_quantitative_changes(source, Language.ENGLISH)
+    assert [(c.before, c.after, c.direction) for c in changes] == [
+        ("120", "80", "decrease"),
+        ("10", "5", "decrease"),
+    ]
     check = _grounded(source, "Latency rose from 80 ms to 120 ms and errors fell from 10 to 5.")
-    assert check.grounded is True
-    assert not any("quantitative change" in reason for reason in check.reasons)
+    assert check.grounded is False
+    assert any("quantitative change conflicts" in reason for reason in check.reasons)
+    # Reversing only the second clause conflicts too.
+    second = _grounded(source, "Latency fell from 120 ms to 80 ms and errors rose from 5 to 10.")
+    assert second.grounded is False
+
+
+@pytest.mark.parametrize(
+    ("language", "source", "reordered", "reversed_first", "first_pair_only"),
+    [
+        (
+            "en",
+            "Latency fell from 120 ms to 80 ms and errors rose from 5 to 10.",
+            "Errors rose from 5 to 10 and latency decreased from 120 ms to 80 ms.",
+            "Latency rose from 80 ms to 120 ms and errors rose from 5 to 10.",
+            "Latency fell from 120 ms to 80 ms.",
+        ),
+        (
+            "vi",
+            "Độ trễ giảm từ 120 ms xuống 80 ms và lỗi tăng từ 5 lên 10.",
+            "Lỗi tăng từ 5 lên 10 và độ trễ đã giảm từ 120 ms xuống 80 ms.",
+            "Độ trễ tăng từ 80 ms lên 120 ms và lỗi tăng từ 5 lên 10.",
+            "Độ trễ giảm từ 120 ms xuống 80 ms.",
+        ),
+        (
+            "ko",
+            "요청 지연 시간의 중앙값은 120ms에서 80ms로 감소했고 오류는 5개에서 10개로 증가했다.",
+            "오류는 5개에서 10개로 증가했고 요청 지연 시간의 중앙값은 120ms에서 80ms로 감소했다.",
+            "요청 지연 시간의 중앙값은 80ms에서 120ms로 증가했고 오류는 5개에서 10개로 증가했다.",
+            "요청 지연 시간의 중앙값은 120ms에서 80ms로 감소했다.",
+        ),
+    ],
+)
+def test_multi_pair_reorder_is_equivalent_but_reversal_conflicts(
+    language: str,
+    source: str,
+    reordered: str,
+    reversed_first: str,
+    first_pair_only: str,
+) -> None:
+    # Equivalent pairs matched as a multiset: clause order does not matter.
+    assert _grounded(source, reordered, language).grounded is True
+    # A partial standalone stating only one correct source pair is not flagged.
+    assert _grounded(source, first_pair_only, language).grounded is True
+    assert _grounded(source, reversed_first, language).grounded is False
 
 
 def test_diff_editions_tracks_numbers_dates_negation_modality_and_legal_state() -> None:

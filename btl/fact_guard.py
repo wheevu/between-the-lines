@@ -363,6 +363,14 @@ _CHANGE_NON_UNITS = {
 }
 # Split on sentence punctuation except a dot flanked by digits (1.2 to 0.8).
 _CHANGE_SEGMENT_BOUNDARY = re.compile(r"(?<![0-9])[.!?;]+|[.!?;]+(?![0-9])|\n+")
+# A pair takes its direction from a nearby direction token in the same clause,
+# not from anywhere in the sentence (mixed-direction multi-pair sentences).
+_CHANGE_SEPARATORS = {
+    Language.ENGLISH: re.compile(r"\b(?:and|while|whereas|but)\b|;", re.I),
+    Language.VIETNAMESE: re.compile(r"\b(?:và|trong khi|còn|nhưng)\b|;", re.I),
+    Language.KOREAN: re.compile(r"[,;]|고\s|며\s|지만"),
+}
+_MAX_DIRECTION_GAP = 60
 
 
 def extract_number_anchors(text: str, language: Language) -> set[str]:
@@ -418,13 +426,49 @@ class QuantitativeChange(NamedTuple):
     direction: str | None = None
 
 
-def _change_direction(segment: str, language: Language) -> str | None:
+def _direction_tokens(segment: str, language: Language) -> list[tuple[int, int, str]]:
     decrease, increase = CHANGE_DIRECTION[language]
-    has_decrease = bool(decrease.search(segment))
-    has_increase = bool(increase.search(segment))
-    if has_decrease != has_increase:
-        return "decrease" if has_decrease else "increase"
-    return None
+    tokens = [(m.start(), m.end(), "decrease") for m in decrease.finditer(segment)]
+    tokens += [(m.start(), m.end(), "increase") for m in increase.finditer(segment)]
+    return sorted(tokens)
+
+
+def _local_direction(
+    segment: str,
+    pair_start: int,
+    pair_end: int,
+    tokens: list[tuple[int, int, str]],
+    language: Language,
+) -> tuple[str | None, bool]:
+    """Nearest eligible direction token for one pair; (direction, found_any).
+
+    Eligible tokens sit within _MAX_DIRECTION_GAP characters with no clause
+    separator between token and pair. A tie between opposite directions at
+    the nearest gap is ambiguous and yields (None, True).
+    """
+    separator = _CHANGE_SEPARATORS[language]
+    best_gap: int | None = None
+    best: set[str] = set()
+    for tok_start, tok_end, tok_direction in tokens:
+        if tok_end <= pair_start:
+            gap = pair_start - tok_end
+            between = segment[tok_end:pair_start]
+        elif tok_start >= pair_end:
+            gap = tok_start - pair_end
+            between = segment[pair_end:tok_start]
+        else:
+            gap = 0
+            between = ""
+        if gap > _MAX_DIRECTION_GAP or separator.search(between):
+            continue
+        if best_gap is None or gap < best_gap:
+            best_gap = gap
+            best = {tok_direction}
+        elif gap == best_gap:
+            best.add(tok_direction)
+    if best_gap is None:
+        return None, False
+    return (next(iter(best)) if len(best) == 1 else None), True
 
 
 def _change_value(raw_number: str, raw_unit: str | None, language: Language) -> tuple[str, str]:
@@ -441,64 +485,53 @@ def _change_value(raw_number: str, raw_unit: str | None, language: Language) -> 
 
 
 def extract_quantitative_changes(text: str, language: Language) -> list[QuantitativeChange]:
-    """Extract clear directional before/after changes, one per sentence segment.
+    """Extract clear directional before/after changes with local direction.
 
-    A segment qualifies only with both an explicit from/to-style pair and an
-    unambiguous direction (verb, or VI xuống/lên). Ranges, lists, and segments
-    naming both directions yield nothing, so callers do not guess.
+    Each from/to-style pair takes its direction from the nearest eligible
+    direction token in its own clause (or, for VI, its xuống/lên middle word
+    when no local verb exists). Pairs without an unambiguous local direction
+    are skipped. Ranges and plain lists contain no pair and yield nothing.
     """
     changes: list[QuantitativeChange] = []
     for segment in _CHANGE_SEGMENT_BOUNDARY.split(text):
         if not segment.strip():
             continue
-        direction: str | None = None
-        matches: list[re.Match[str]] = []
         if language is Language.ENGLISH:
-            direction = _change_direction(segment, language)
-            if direction is None:
-                continue
-            matches = [
-                *EN_CHANGE_PAIR.finditer(segment),
-                *EN_CHANGE_PAIR_REVERSED.finditer(segment),
-            ]
+            found = [*EN_CHANGE_PAIR.finditer(segment), *EN_CHANGE_PAIR_REVERSED.finditer(segment)]
         elif language is Language.VIETNAMESE:
-            matches = list(VI_CHANGE_PAIR.finditer(segment))
-            if len(matches) != 1:
+            found = list(VI_CHANGE_PAIR.finditer(segment))
+        else:
+            found = list(KO_CHANGE_PAIR.finditer(segment))
+        # Drop overlaps (e.g. EN from/to matching inside a to/from phrase).
+        matches: list[re.Match[str]] = []
+        for match in sorted(found, key=lambda m: (m.start(), -(m.end() - m.start()))):
+            if matches and match.start() < matches[-1].end():
                 continue
-            decrease, increase = CHANGE_DIRECTION[language]
-            has_decrease = bool(decrease.search(segment))
-            has_increase = bool(increase.search(segment))
-            if has_decrease != has_increase:
-                direction = "decrease" if has_decrease else "increase"
-            elif not has_decrease:
-                middle = matches[0].group("middle").casefold()
+            matches.append(match)
+        tokens = _direction_tokens(segment, language)
+        for match in matches:
+            direction, found_any = _local_direction(
+                segment, match.start(), match.end(), tokens, language
+            )
+            if direction is None and not found_any and language is Language.VIETNAMESE:
+                middle = match.group("middle").casefold()
                 if middle in {"xuống", "lên"}:
                     direction = "decrease" if middle == "xuống" else "increase"
             if direction is None:
                 continue
-        else:
-            direction = _change_direction(segment, language)
-            if direction is None:
-                continue
-            matches = list(KO_CHANGE_PAIR.finditer(segment))
-        # A segment naming two pairs is ambiguous: yield nothing rather than
-        # silently comparing only the first (documented multi-change boundary).
-        if len(matches) != 1:
-            continue
-        match = matches[0]
-        before, before_unit = _change_value(
-            match.group("before"), match.group("before_unit"), language
-        )
-        after, after_unit = _change_value(
-            match.group("after"), match.group("after_unit"), language
-        )
-        if not before_unit and after_unit:
-            before_unit = after_unit
-        if not after_unit and before_unit:
-            after_unit = before_unit
-        changes.append(
-            QuantitativeChange(before, after, before_unit, after_unit, direction)
-        )
+            before, before_unit = _change_value(
+                match.group("before"), match.group("before_unit"), language
+            )
+            after, after_unit = _change_value(
+                match.group("after"), match.group("after_unit"), language
+            )
+            if not before_unit and after_unit:
+                before_unit = after_unit
+            if not after_unit and before_unit:
+                after_unit = before_unit
+            changes.append(
+                QuantitativeChange(before, after, before_unit, after_unit, direction)
+            )
     return changes
 
 

@@ -7,6 +7,7 @@ import unicodedata
 
 from btl.fact_guard import (
     DATE_PATTERN,
+    QuantitativeChange,
     detect_legal_state,
     detect_modality,
     extract_number_anchors,
@@ -81,38 +82,15 @@ def verify_claim_grounding(
             f"{', '.join(invented_numbers)}"
         )
 
-    # A reversed standalone still carries the same number set, so compare the
-    # single clear before/after change (values, direction, units) directly.
-    # Runs only when both sides state exactly one such change; partial
-    # paraphrases, lists, and multi-change quotes are left to other checks.
+    # A reversed standalone still carries the same number set, so compare each
+    # clear before/after change (values, direction, units) as a multiset:
+    # equivalent pairs match in any order, and a standalone stating only some
+    # source pairs is partial, not conflicting. Any standalone pair with no
+    # equivalent source pair (reversed values/direction/units) conflicts.
     src_changes = extract_quantitative_changes(claim.source_quote, language)
     standalone_changes = extract_quantitative_changes(claim.standalone_claim, language)
-    if len(src_changes) == 1 and len(standalone_changes) == 1:
-        src_change = src_changes[0]
-        standalone_change = standalone_changes[0]
-        conflicts: list[str] = []
-        if standalone_change.before != src_change.before:
-            conflicts.append(
-                f"before value {standalone_change.before} != source {src_change.before}"
-            )
-        if standalone_change.after != src_change.after:
-            conflicts.append(
-                f"after value {standalone_change.after} != source {src_change.after}"
-            )
-        if (
-            standalone_change.direction is not None
-            and src_change.direction is not None
-            and standalone_change.direction != src_change.direction
-        ):
-            conflicts.append(
-                f"direction {standalone_change.direction} != source {src_change.direction}"
-            )
-        for label, standalone_unit, src_unit in (
-            ("before", standalone_change.before_unit, src_change.before_unit),
-            ("after", standalone_change.after_unit, src_change.after_unit),
-        ):
-            if standalone_unit and src_unit and standalone_unit != src_unit:
-                conflicts.append(f"{label} unit {standalone_unit} != source {src_unit}")
+    if src_changes and standalone_changes:
+        conflicts = _quantitative_conflicts(src_changes, standalone_changes)
         if conflicts:
             reasons.append(
                 "quantitative change conflicts with source_quote: " + "; ".join(conflicts)
@@ -159,6 +137,88 @@ def verify_claim_grounding(
         grounded_numbers=grounded_numbers,
         grounded_attribution=grounded_attribution,
     )
+
+
+def _changes_equivalent(
+    standalone: QuantitativeChange, source: QuantitativeChange
+) -> bool:
+    return (
+        standalone.before == source.before
+        and standalone.after == source.after
+        and (
+            standalone.direction is None
+            or source.direction is None
+            or standalone.direction == source.direction
+        )
+        and (
+            not standalone.before_unit
+            or not source.before_unit
+            or standalone.before_unit == source.before_unit
+        )
+        and (
+            not standalone.after_unit
+            or not source.after_unit
+            or standalone.after_unit == source.after_unit
+        )
+    )
+
+
+def _change_conflicts(
+    standalone: QuantitativeChange, source: QuantitativeChange
+) -> list[str]:
+    conflicts: list[str] = []
+    if standalone.before != source.before:
+        conflicts.append(f"before value {standalone.before} != source {source.before}")
+    if standalone.after != source.after:
+        conflicts.append(f"after value {standalone.after} != source {source.after}")
+    if (
+        standalone.direction is not None
+        and source.direction is not None
+        and standalone.direction != source.direction
+    ):
+        conflicts.append(f"direction {standalone.direction} != source {source.direction}")
+    for label, standalone_unit, src_unit in (
+        ("before", standalone.before_unit, source.before_unit),
+        ("after", standalone.after_unit, source.after_unit),
+    ):
+        if standalone_unit and src_unit and standalone_unit != src_unit:
+            conflicts.append(f"{label} unit {standalone_unit} != source {src_unit}")
+    return conflicts
+
+
+def _quantitative_conflicts(
+    src_changes: list[QuantitativeChange], standalone_changes: list[QuantitativeChange]
+) -> list[str]:
+    remaining = list(src_changes)
+    conflicts: list[str] = []
+    for standalone_change in standalone_changes:
+        matched_idx = next(
+            (i for i, src in enumerate(remaining) if _changes_equivalent(standalone_change, src)),
+            None,
+        )
+        if matched_idx is not None:
+            remaining.pop(matched_idx)
+            continue
+        if any(_changes_equivalent(standalone_change, src) for src in src_changes):
+            continue  # Restated source pair; not a conflict.
+        basis = next(
+            (
+                src
+                for src in remaining
+                if {standalone_change.before, standalone_change.after}
+                == {src.before, src.after}
+            ),
+            None,
+        ) or next((src for src in remaining if src.before == standalone_change.before), None)
+        field_conflicts = _change_conflicts(standalone_change, basis or src_changes[0])
+        conflicts.extend(
+            field_conflicts
+            or [
+                f"change {standalone_change.before} to {standalone_change.after} "
+                "absent from source_quote"
+            ]
+        )
+    return list(dict.fromkeys(conflicts))
 
 
 def verify_query_anchors(

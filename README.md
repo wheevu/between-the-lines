@@ -40,7 +40,7 @@ python3 -m pip install -e '.[dev]'
 - All five tools are local and make no remote LLM calls.
 - `extract_and_rank` fetches only public HTTP(S) HTML/text URLs (blocking private/loopback/link-local IPs across redirects, 2 MB cap) when `urls` are supplied; `published_at_unverified` reports raw page metadata rather than confirmed publication dates.
 - Emitted `research_ledger` evidence items are always `status: "candidate"`. Downstream verification and publication remain owned by the calling agent and `research_ledger`.
-- Quantitative-change grounding in `analyze_claims` covers only a single clear directional change stated in both `source_quote` and `standalone_claim` (EN `fell from A to B`, VI `từ A xuống/lên B`, KO `A에서 B로` with a direction verb). Ranges, lists, partial paraphrases without a before/after pair, and quotes with multiple changes are not compared by this rule.
+- Quantitative-change grounding in `analyze_claims` compares clear directional changes stated in both `source_quote` and `standalone_claim` (EN `fell from A to B`, VI `từ A xuống/lên B`, KO `A에서 B로` with a direction verb). Each pair takes its direction from the nearest direction word in its own clause, so mixed-direction multi-pair sentences work. Pairs are matched order-insensitively: reordered equivalent pairs and partial standalone claims stating only some source pairs are not flagged, while a pair with reversed values, direction, or units conflicts. Pairs without an unambiguous local direction, ranges, lists, and partial paraphrases without a before/after pair are not compared by this rule.
 
 ## Verification
 
