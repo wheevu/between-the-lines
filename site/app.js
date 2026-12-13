@@ -33,8 +33,10 @@ function annotate(text, items) {
     const safe = esc(item.phrase);
     if (!safe || !html.includes(safe)) continue;
     const spot = state.focused === item.index ? " is-spotlight" : "";
+    const cls = `${item.cls}${spot}${item.index !== undefined ? " mark-interactive" : ""}`;
+    const dataAttr = item.index !== undefined ? ` data-flag-idx="${item.index}"` : "";
     const num = item.num ? `<span class="callout-num">[${item.num}]</span>` : "";
-    html = html.replace(safe, `<span class="${item.cls}${spot}">${safe}${num}</span>`);
+    html = html.replace(safe, `<span class="${cls}"${dataAttr}>${safe}${num}</span>`);
   }
   return html;
 }
@@ -44,9 +46,19 @@ function renderTabs() {
   const current = activeCase();
   if (current) state.activeId = current.id;
 
+  const idx = current ? cases.findIndex((c) => c.id === current.id) : 0;
+  const counterEl = document.getElementById("case-counter");
+  if (counterEl && cases.length) {
+    counterEl.textContent = `${String(idx + 1).padStart(2, "0")} / ${String(cases.length).padStart(2, "0")}`;
+  }
+  const prevBtn = document.getElementById("btn-prev-case");
+  const nextBtn = document.getElementById("btn-next-case");
+  if (prevBtn) prevBtn.disabled = idx <= 0;
+  if (nextBtn) nextBtn.disabled = idx >= cases.length - 1;
+
   document.getElementById("tabs").innerHTML = cases
-    .map((item, idx) => {
-      const [num, label] = TAB_LABELS[item.id] || [String(idx + 1).padStart(2, "0"), item.title];
+    .map((item, i) => {
+      const [num, label] = TAB_LABELS[item.id] || [String(i + 1).padStart(2, "0"), item.title];
       const selected = current && item.id === current.id;
       return `<button class="tab-btn" type="button" role="tab" data-case-id="${esc(item.id)}" aria-selected="${selected}">
         <span class="tab-num">${esc(num)}</span>
@@ -112,13 +124,13 @@ function renderTranslation(item) {
 function renderDiff(item) {
   const out = item.output;
   const redline =
-    `Investors may <span class="mark-del${state.focused === 2 ? " is-spotlight" : ""}">not</span> ` +
-    `redeem shares <span class="mark-del${state.focused === 1 ? " is-spotlight" : ""}">before March 15, 2026</span> ` +
-    `<span class="mark-add${state.focused === 1 ? " is-spotlight" : ""}">after April 1, 2026</span>. ` +
-    `The minimum commitment is <span class="mark-del${state.focused === 0 ? " is-spotlight" : ""}">$250,000</span> ` +
-    `<span class="mark-add${state.focused === 0 ? " is-spotlight" : ""}">$500,000</span>, and the fee waiver ` +
-    `<span class="mark-del${state.focused === 3 ? " is-spotlight" : ""}">remains under review</span> ` +
-    `<span class="mark-add${state.focused === 3 ? " is-spotlight" : ""}">is approved</span>.`;
+    `Investors may <span class="mark-del mark-interactive${state.focused === 2 ? " is-spotlight" : ""}" data-flag-idx="2">not</span> ` +
+    `redeem shares <span class="mark-del mark-interactive${state.focused === 1 ? " is-spotlight" : ""}" data-flag-idx="1">before March 15, 2026</span> ` +
+    `<span class="mark-add mark-interactive${state.focused === 1 ? " is-spotlight" : ""}" data-flag-idx="1">after April 1, 2026</span>. ` +
+    `The minimum commitment is <span class="mark-del mark-interactive${state.focused === 0 ? " is-spotlight" : ""}" data-flag-idx="0">$250,000</span> ` +
+    `<span class="mark-add mark-interactive${state.focused === 0 ? " is-spotlight" : ""}" data-flag-idx="0">$500,000</span>, and the fee waiver ` +
+    `<span class="mark-del mark-interactive${state.focused === 3 ? " is-spotlight" : ""}" data-flag-idx="3">remains under review</span> ` +
+    `<span class="mark-add mark-interactive${state.focused === 3 ? " is-spotlight" : ""}" data-flag-idx="3">is approved</span>.`;
 
   const beforeMarked = annotate(item.input.before_text, [
     { phrase: "not", cls: "mark-del", num: 3, index: 2 },
@@ -196,16 +208,22 @@ function renderLineage(item) {
 
 function renderRanking(item) {
   const out = item.output;
+  const maxRel = Math.max(...out.excerpts.map((e) => e.relevance), 1);
   const ranked = out.excerpts
-    .map(
-      (ex, i) => `<div class="excerpt-item">
+    .map((ex, i) => {
+      const pct = Math.max(8, Math.min(100, Math.round((ex.relevance / maxRel) * 100)));
+      return `<div class="excerpt-item">
         <div class="item-head">
           <strong>#${i + 1} ${esc(ex.title)} (${esc(ex.publisher)})</strong>
-          <span>${ex.relevance.toFixed(2)} ${esc(ex.scoring_method)} · chars ${ex.char_start}-${ex.char_end}</span>
+          <span>${esc(ex.scoring_method)} · chars ${ex.char_start}-${ex.char_end}</span>
+        </div>
+        <div class="score-bar-row" aria-label="Relevance score ${ex.relevance.toFixed(2)}">
+          <div class="score-track"><div class="score-fill" style="width:${pct}%"></div></div>
+          <span class="score-val">${ex.relevance.toFixed(2)}</span>
         </div>
         <p class="item-body">${esc(ex.excerpt)}</p>
-      </div>`
-    )
+      </div>`;
+    })
     .join("");
 
   const mirror = item.input.documents[1];
@@ -257,7 +275,7 @@ function renderMargin(item) {
       .map(
         (ch, idx) => `<button class="note" type="button" data-flag-idx="${idx}" aria-pressed="${state.focused === idx}">
           <div class="note-title"><span>[${idx + 1}] ${esc(ch.category.toUpperCase())}</span></div>
-          <div class="note-meta" style="margin-top:0;">− ${esc(ch.removed.join(", ") || "none")}<br>+ ${esc(ch.added.join(", ") || "none")}</div>
+          <div class="note-meta" style="margin-top:0;border-top:none;padding-top:0;">- ${esc(ch.removed.join(", ") || "none")}<br>+ ${esc(ch.added.join(", ") || "none")}</div>
         </button>`
       )
       .join("");
@@ -312,18 +330,24 @@ function step(delta) {
   if (cases[idx + delta]) selectCase(cases[idx + delta].id);
 }
 
+function toggleFocus(idx) {
+  state.focused = state.focused === idx ? null : idx;
+  renderActive();
+}
+
 function wireEvents() {
   document.getElementById("tabs").addEventListener("click", (e) => {
     const btn = e.target.closest(".tab-btn");
     if (btn?.dataset.caseId) selectCase(btn.dataset.caseId);
   });
 
+  document.getElementById("btn-prev-case")?.addEventListener("click", () => step(-1));
+  document.getElementById("btn-next-case")?.addEventListener("click", () => step(1));
+
   document.getElementById("notes").addEventListener("click", (e) => {
     const note = e.target.closest(".note[data-flag-idx]");
     if (!note) return;
-    const idx = Number(note.dataset.flagIdx);
-    state.focused = state.focused === idx ? null : idx;
-    renderActive();
+    toggleFocus(Number(note.dataset.flagIdx));
   });
 
   document.getElementById("manuscript").addEventListener("click", (e) => {
@@ -331,8 +355,25 @@ function wireEvents() {
     if (btn) {
       state.diffMode = btn.dataset.diffMode;
       renderActive();
+      return;
+    }
+    const mark = e.target.closest(".mark-interactive[data-flag-idx]");
+    if (mark) {
+      toggleFocus(Number(mark.dataset.flagIdx));
     }
   });
+
+  const copyBtn = document.getElementById("copy-cli-btn");
+  if (copyBtn) {
+    copyBtn.addEventListener("click", () => {
+      const item = activeCase();
+      if (!item) return;
+      navigator.clipboard?.writeText(item.command).then(() => {
+        copyBtn.textContent = "Copied";
+        setTimeout(() => { copyBtn.textContent = "Copy CLI"; }, 1400);
+      }).catch(() => {});
+    });
+  }
 
   document.addEventListener("keydown", (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -342,6 +383,9 @@ function wireEvents() {
     } else if (e.key === "ArrowRight") {
       e.preventDefault();
       step(1);
+    } else if (e.key === "Escape" && state.focused !== null) {
+      state.focused = null;
+      renderActive();
     }
   });
 }
