@@ -65,6 +65,25 @@ def _skill_manifest() -> list[dict[str, Any]]:
     return manifest
 
 
+def _skill_resources() -> list[dict[str, Any]]:
+    """SEP-2640 resources[] shape: uri + sha256:-prefixed digest + size."""
+    resources: list[dict[str, Any]] = []
+    for rel in SKILL_FILES:
+        path = SKILL_DIR / rel
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        resources.append(
+            {
+                "uri": f"skill://{SKILL_NAME}/{rel}",
+                "digest": "sha256:" + hashlib.sha256(raw).hexdigest(),
+                "size": len(raw),
+            }
+        )
+    return resources
+
+
 def _skill_entry() -> dict[str, Any] | None:
     skill_md = SKILL_DIR / "SKILL.md"
     try:
@@ -75,11 +94,9 @@ def _skill_entry() -> dict[str, Any] | None:
     name = meta.get("name") or SKILL_NAME
     description = meta.get("description") or ""
     return {
-        "uri": f"skill://{name}",
-        "name": name,
-        "description": description,
+        "uri": f"skill://{name}/SKILL.md",
         "frontmatter": {"name": name, "description": description},
-        "manifest": _skill_manifest(),
+        "resources": _skill_resources(),
     }
 
 
@@ -334,14 +351,19 @@ def handle_message(msg: dict[str, Any]) -> dict[str, Any] | None:
         return _result(
             req_id,
             {
-                "protocolVersions": SUPPORTED_PROTOCOLS,
+                "resultType": "complete",
+                "supportedVersions": SUPPORTED_PROTOCOLS,
                 "capabilities": {
                     "tools": {"listChanged": False},
                     "resources": {},
                     "extensions": {SKILLS_EXTENSION: {}},
                 },
-                "serverInfo": {"name": SERVER_NAME, "version": __version__},
-                "resultType": "complete",
+                "_meta": {
+                    "io.modelcontextprotocol/serverInfo": {
+                        "name": SERVER_NAME,
+                        "version": __version__,
+                    }
+                },
                 "ttlMs": 60000,
                 "cacheScope": "private",
             },
@@ -349,15 +371,25 @@ def handle_message(msg: dict[str, Any]) -> dict[str, Any] | None:
 
     if method == "skills/list":
         entry = _skill_entry()
-        return _result(req_id, {"skills": [entry] if entry else []})
+        list_result: dict[str, Any] = {
+            "resultType": "complete",
+            "skills": [entry] if entry else [],
+        }
+        if new_protocol:
+            list_result.update({"ttlMs": 60000, "cacheScope": "private"})
+        return _result(req_id, list_result)
 
     if method == "skills/get":
         params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
         wanted = str(params.get("uri") or params.get("name") or params.get("skill") or "")
         entry = _skill_entry()
-        if entry is None or (wanted and wanted not in (entry["uri"], entry["name"], SKILL_NAME)):
+        accepted = {SKILL_NAME, f"skill://{SKILL_NAME}", f"skill://{SKILL_NAME}/SKILL.md"}
+        if entry is None or (wanted and wanted not in accepted):
             return _error(req_id, -32602, f"Unknown skill: {wanted}")
-        return _result(req_id, {"skill": entry, "files": _skill_files()})
+        return _result(
+            req_id,
+            {"resultType": "complete", "skill": entry, "files": _skill_files()},
+        )
 
     if method == "resources/list":
         resources = [

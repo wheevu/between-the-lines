@@ -107,8 +107,8 @@ def test_mcp_handle_message_schema_and_dispatch() -> None:
 def test_mcp_stateless_2026_discover_and_meta() -> None:
     discovered = handle_message({"jsonrpc": "2.0", "id": 10, "method": "server/discover", "params": {}})
     assert discovered is not None
-    assert discovered["result"]["protocolVersions"][0] == "2026-07-28"
-    assert discovered["result"]["serverInfo"]["name"] == "btl"
+    assert discovered["result"]["supportedVersions"][0] == "2026-07-28"
+    assert discovered["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "btl"
     assert discovered["result"]["resultType"] == "complete"
     assert discovered["result"]["cacheScope"] == "private"
 
@@ -153,17 +153,19 @@ def test_mcp_skills_extension_serves_installed_skill() -> None:
     skills = listed["result"]["skills"]
     assert len(skills) == 1
     entry = skills[0]
-    assert entry["name"] == "between-the-lines"
-    assert entry["uri"] == "skill://between-the-lines"
+    assert entry["uri"] == "skill://between-the-lines/SKILL.md"
     assert entry["frontmatter"]["name"] == "between-the-lines"
-    paths = [m["path"] for m in entry["manifest"]]
-    assert paths == ["SKILL.md", "references/details.md"]
-    for m in entry["manifest"]:
-        assert len(m["sha256"]) == 64
-        assert m["size"] > 0
+    assert [r["uri"] for r in entry["resources"]] == [
+        "skill://between-the-lines/SKILL.md",
+        "skill://between-the-lines/references/details.md",
+    ]
+    for r in entry["resources"]:
+        assert r["digest"].startswith("sha256:")
+        assert len(r["digest"]) == 71
+        assert r["size"] > 0
 
     got = handle_message(
-        {"jsonrpc": "2.0", "id": 21, "method": "skills/get", "params": {"uri": "skill://between-the-lines"}}
+        {"jsonrpc": "2.0", "id": 21, "method": "skills/get", "params": {"uri": "skill://between-the-lines/SKILL.md"}}
     )
     assert got is not None
     files = got["result"]["files"]
