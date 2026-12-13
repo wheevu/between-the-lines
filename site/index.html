@@ -4,21 +4,21 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light">
-    <meta name="theme-color" content="#fcfcfb">
+    <meta name="theme-color" content="#faf9f6">
     <meta
       name="description"
-      content="Between the Lines (btl): deterministic EN/VI/KO translation drift, revision diffing, wire clustering, and passage ranking."
+      content="Between the Lines (btl): deterministic EN, VI, and KO translation drift, revision diffing, wire lineage clustering, and passage ranking."
     >
-    <title>Between the Lines | Deterministic Proofing Workbench</title>
+    <title>Between the Lines | Deterministic Proof Table</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400;1,6..72,500&display=swap"
     >
     <link
       rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23FCFCFB' stroke='%23E2E5EA' stroke-width='1.5'/%3E%3Cline x1='8' y1='11' x2='24' y2='11' stroke='%2317191E' stroke-width='2' stroke-linecap='round'/%3E%3Cline x1='8' y1='16.5' x2='20' y2='16.5' stroke='%239E3434' stroke-width='2' stroke-linecap='round'/%3E%3Cline x1='8' y1='22' x2='23' y2='22' stroke='%23355682' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23FAF9F6' stroke='%23DDD8CE' stroke-width='1.5'/%3E%3Cline x1='7' y1='10' x2='25' y2='10' stroke='%2316181C' stroke-width='2' stroke-linecap='round'/%3E%3Cpath d='M12 12 C12 16 20 16 20 20' fill='none' stroke='%23A32C2C' stroke-width='1.8' stroke-linecap='round'/%3E%3Cline x1='7' y1='22' x2='25' y2='22' stroke='%232C4E78' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E"
     >
     <link rel="stylesheet" href="./style.css">
     <script type="module" src="./app.js"></script>
@@ -26,10 +26,7 @@
   <body>
     <header class="topbar">
       <div class="topbar-inner">
-        <div class="topbar-brand">
-          <span class="wordmark">btl<span class="wordmark-dot">.</span></span>
-          <span class="topbar-tag">zero-LLM verification</span>
-        </div>
+        <span class="wordmark">btl<span class="wordmark-dot">.</span></span>
         <div class="topbar-links">
           <a class="nav-link" href="https://wheevu.dev/software">&larr; Portfolio</a>
           <span class="nav-sep" aria-hidden="true"></span>
@@ -38,55 +35,62 @@
       </div>
     </header>
 
-    <div class="sheet">
-      <section class="masthead">
-        <div class="masthead-copy">
-          <h1>Between the Lines</h1>
-          <p class="subtitle">
-            Six recorded runs from <code>btl</code>. Source text on the left, deterministic audit flags on the right.
-          </p>
-        </div>
+    <main class="sheet">
+      <section class="hero">
+        <h1>Catch what shifts <em>between the lines.</em></h1>
+        <p class="hero-deck">Zero-LLM drift, clause diff, wire lineage, and offset checks across EN, VI, and KO.</p>
+      </section>
+
+      <div class="nav-strip">
+        <nav class="tabs" id="tabs" role="tablist" aria-label="Recorded verification runs"></nav>
         <div class="case-stepper" aria-label="Case navigation">
-          <span class="case-counter" id="case-counter">01 / 06</span>
+          <span class="case-counter" id="case-counter">02 / 06</span>
           <button class="step-btn" id="btn-prev-case" type="button" aria-label="Previous case">&larr;</button>
           <button class="step-btn" id="btn-next-case" type="button" aria-label="Next case">&rarr;</button>
         </div>
+      </div>
+
+      <section class="proof-table" id="proof-table" aria-live="polite">
+        <span class="crop tl" aria-hidden="true"></span>
+        <span class="crop tr" aria-hidden="true"></span>
+        <span class="crop bl" aria-hidden="true"></span>
+        <span class="crop br" aria-hidden="true"></span>
+
+        <div class="proof-bar">
+          <div class="proof-bar-left">
+            <h2 id="case-heading">Loading...</h2>
+          </div>
+          <div class="proof-bar-right">
+            <span class="verdict-pill" id="verdict"></span>
+            <button class="rescan-btn" id="rescan-btn" type="button" title="Replay forensic scan">Rescan &#8635;</button>
+          </div>
+        </div>
+
+        <div class="stage" id="stage"></div>
       </section>
 
-      <nav class="tabs" id="tabs" role="tablist" aria-label="Recorded verification runs"></nav>
+      <section class="tickets-section" aria-label="Structured audit findings">
+        <div class="tickets" id="notes"></div>
+      </section>
 
-      <main class="desk" aria-live="polite">
-        <section class="left-col" aria-labelledby="case-heading">
-          <div class="case-head-row">
-            <h2 id="case-heading">Loading...</h2>
-            <span class="hint-text">Click a flag or span to cross-highlight</span>
+      <details class="raw-drawer" id="raw-drawer">
+        <summary>
+          <span>CLI command &amp; JSON receipt</span>
+          <span class="drawer-hint">expand</span>
+        </summary>
+        <div class="drawer-body">
+          <div class="cmd-bar">
+            <pre class="cmd-line" id="cli-command"></pre>
+            <button class="copy-cli-btn" id="copy-cli-btn" type="button">Copy CLI</button>
           </div>
-          <div class="manuscript" id="manuscript"></div>
-          <details class="raw-drawer" id="raw-drawer">
-            <summary>
-              <span class="drawer-summary-label">CLI &amp; JSON receipt</span>
-              <span class="drawer-summary-hint">expand</span>
-            </summary>
-            <div class="drawer-body">
-              <div class="cmd-bar">
-                <pre class="cmd-line" id="cli-command"></pre>
-                <button class="copy-cli-btn" id="copy-cli-btn" type="button">Copy CLI</button>
-              </div>
-              <pre class="json-dump" id="json-output"></pre>
-            </div>
-          </details>
-        </section>
-
-        <aside class="margin-col" aria-label="Audit findings">
-          <div class="verdict" id="verdict"></div>
-          <div class="notes" id="notes"></div>
-        </aside>
-      </main>
+          <pre class="json-dump" id="json-output"></pre>
+        </div>
+      </details>
 
       <footer class="colophon">
-        <span>Deterministic verification across EN, VI, and KO. Zero LLM calls.</span>
-        <span class="colophon-keys"><kbd>&larr;</kbd><kbd>&rarr;</kbd> switch case</span>
+        <span>Recorded runs from <code>btl</code>. Deterministic parsers only.</span>
+        <span class="colophon-keys"><kbd>&larr;</kbd><kbd>&rarr;</kbd> case <kbd>Esc</kbd> clear focus</span>
       </footer>
-    </div>
+    </main>
   </body>
 </html>
