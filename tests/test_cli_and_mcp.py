@@ -147,6 +147,48 @@ def test_mcp_stateless_2026_discover_and_meta() -> None:
     assert "resultType" not in legacy["result"]
 
 
+def test_mcp_skills_extension_serves_installed_skill() -> None:
+    listed = handle_message({"jsonrpc": "2.0", "id": 20, "method": "skills/list", "params": {}})
+    assert listed is not None
+    skills = listed["result"]["skills"]
+    assert len(skills) == 1
+    entry = skills[0]
+    assert entry["name"] == "between-the-lines"
+    assert entry["uri"] == "skill://between-the-lines"
+    assert entry["frontmatter"]["name"] == "between-the-lines"
+    paths = [m["path"] for m in entry["manifest"]]
+    assert paths == ["SKILL.md", "references/details.md"]
+    for m in entry["manifest"]:
+        assert len(m["sha256"]) == 64
+        assert m["size"] > 0
+
+    got = handle_message(
+        {"jsonrpc": "2.0", "id": 21, "method": "skills/get", "params": {"uri": "skill://between-the-lines"}}
+    )
+    assert got is not None
+    files = got["result"]["files"]
+    assert [f["path"] for f in files] == ["SKILL.md", "references/details.md"]
+    assert "between-the-lines" in files[0]["content"].lower() or "btl" in files[0]["content"].lower()
+
+    resources = handle_message({"jsonrpc": "2.0", "id": 22, "method": "resources/list", "params": {}})
+    assert resources is not None
+    assert [r["uri"] for r in resources["result"]["resources"]] == [
+        "skill://between-the-lines/SKILL.md",
+        "skill://between-the-lines/references/details.md",
+    ]
+
+    read = handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 23,
+            "method": "resources/read",
+            "params": {"uri": "skill://between-the-lines/SKILL.md"},
+        }
+    )
+    assert read is not None
+    assert read["result"]["contents"][0]["text"]
+
+
 def test_live_stdio_mcp_subprocess_and_cli_binary() -> None:
     requests = [
         {

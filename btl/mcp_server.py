@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from btl import __version__
@@ -19,6 +21,78 @@ from btl.service import (
 )
 
 SERVER_NAME = "btl"
+
+# SEP-2640 Skills over MCP: serve the installed between-the-lines Agent Skill
+# next to the tools, so hosts with the skills extension can load it from the
+# server instead of a separately installed copy. Files are read fresh on each
+# call (bounded), so the served copy always matches the installed skill.
+SKILL_NAME = "between-the-lines"
+SKILL_DIR = Path.home() / ".agents" / "skills" / SKILL_NAME
+SKILL_FILES = ("SKILL.md", "references/details.md")
+SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
+
+
+def _skill_frontmatter(text: str) -> dict[str, str]:
+    meta: dict[str, str] = {}
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return meta
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        key, sep, value = line.partition(":")
+        if sep and key.strip() in ("name", "description"):
+            meta[key.strip()] = value.strip()
+    return meta
+
+
+def _skill_manifest() -> list[dict[str, Any]]:
+    manifest: list[dict[str, Any]] = []
+    for rel in SKILL_FILES:
+        path = SKILL_DIR / rel
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        manifest.append(
+            {
+                "path": rel,
+                "uri": f"skill://{SKILL_NAME}/{rel}",
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "size": len(raw),
+            }
+        )
+    return manifest
+
+
+def _skill_entry() -> dict[str, Any] | None:
+    skill_md = SKILL_DIR / "SKILL.md"
+    try:
+        text = skill_md.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    meta = _skill_frontmatter(text)
+    name = meta.get("name") or SKILL_NAME
+    description = meta.get("description") or ""
+    return {
+        "uri": f"skill://{name}",
+        "name": name,
+        "description": description,
+        "frontmatter": {"name": name, "description": description},
+        "manifest": _skill_manifest(),
+    }
+
+
+def _skill_files() -> list[dict[str, Any]]:
+    files: list[dict[str, Any]] = []
+    for rel in SKILL_FILES:
+        path = SKILL_DIR / rel
+        try:
+            content = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        files.append({"path": rel, "uri": f"skill://{SKILL_NAME}/{rel}", "content": content})
+    return files
 
 TOOL_SPECS: list[dict[str, Any]] = [
     {
@@ -244,7 +318,11 @@ def handle_message(msg: dict[str, Any]) -> dict[str, Any] | None:
             req_id,
             {
                 "protocolVersion": protocol,
-                "capabilities": {"tools": {"listChanged": False}},
+                "capabilities": {
+                    "tools": {"listChanged": False},
+                    "resources": {},
+                    "extensions": {SKILLS_EXTENSION: {}},
+                },
                 "serverInfo": {"name": SERVER_NAME, "version": __version__},
             },
         )
@@ -257,13 +335,52 @@ def handle_message(msg: dict[str, Any]) -> dict[str, Any] | None:
             req_id,
             {
                 "protocolVersions": SUPPORTED_PROTOCOLS,
-                "capabilities": {"tools": {"listChanged": False}},
+                "capabilities": {
+                    "tools": {"listChanged": False},
+                    "resources": {},
+                    "extensions": {SKILLS_EXTENSION: {}},
+                },
                 "serverInfo": {"name": SERVER_NAME, "version": __version__},
                 "resultType": "complete",
                 "ttlMs": 60000,
                 "cacheScope": "private",
             },
         )
+
+    if method == "skills/list":
+        entry = _skill_entry()
+        return _result(req_id, {"skills": [entry] if entry else []})
+
+    if method == "skills/get":
+        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+        wanted = str(params.get("uri") or params.get("name") or params.get("skill") or "")
+        entry = _skill_entry()
+        if entry is None or (wanted and wanted not in (entry["uri"], entry["name"], SKILL_NAME)):
+            return _error(req_id, -32602, f"Unknown skill: {wanted}")
+        return _result(req_id, {"skill": entry, "files": _skill_files()})
+
+    if method == "resources/list":
+        resources = [
+            {
+                "uri": f["uri"],
+                "name": f["path"],
+                "mimeType": "text/markdown",
+                "size": len(f["content"].encode("utf-8")),
+            }
+            for f in _skill_files()
+        ]
+        return _result(req_id, {"resources": resources})
+
+    if method == "resources/read":
+        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+        uri = str(params.get("uri") or "")
+        for f in _skill_files():
+            if f["uri"] == uri:
+                return _result(
+                    req_id,
+                    {"contents": [{"uri": uri, "mimeType": "text/markdown", "text": f["content"]}]},
+                )
+        return _error(req_id, -32602, f"Unknown resource: {uri}")
 
     if method == "tools/list":
         result: dict[str, Any] = {"tools": TOOL_SPECS}
