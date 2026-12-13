@@ -104,6 +104,49 @@ def test_mcp_handle_message_schema_and_dispatch() -> None:
     assert "torch" not in sys.modules
 
 
+def test_mcp_stateless_2026_discover_and_meta() -> None:
+    discovered = handle_message({"jsonrpc": "2.0", "id": 10, "method": "server/discover", "params": {}})
+    assert discovered is not None
+    assert discovered["result"]["protocolVersions"][0] == "2026-07-28"
+    assert discovered["result"]["serverInfo"]["name"] == "btl"
+    assert discovered["result"]["resultType"] == "complete"
+    assert discovered["result"]["cacheScope"] == "private"
+
+    meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
+    listed = handle_message(
+        {"jsonrpc": "2.0", "id": 11, "method": "tools/list", "params": {"_meta": meta}}
+    )
+    assert listed is not None
+    assert listed["result"]["resultType"] == "complete"
+    assert listed["result"]["ttlMs"] == 60000
+    assert len(listed["result"]["tools"]) == 5
+
+    called = handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "_meta": meta,
+                "name": "diff_editions",
+                "arguments": {
+                    "before_text": "Applicants may submit within 30 days.",
+                    "after_text": "Applicants must submit within 14 days.",
+                    "before_language": "en",
+                    "after_language": "en",
+                },
+            },
+        }
+    )
+    assert called is not None
+    assert called["result"]["resultType"] == "complete"
+    assert called["result"].get("isError", False) is False
+
+    legacy = handle_message({"jsonrpc": "2.0", "id": 13, "method": "tools/list"})
+    assert legacy is not None
+    assert "resultType" not in legacy["result"]
+
+
 def test_live_stdio_mcp_subprocess_and_cli_binary() -> None:
     requests = [
         {

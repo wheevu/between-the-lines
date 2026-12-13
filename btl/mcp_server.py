@@ -209,11 +209,29 @@ TOOL_HANDLERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
 }
 
 
+SUPPORTED_PROTOCOLS = ["2026-07-28", "2025-11-25", "2025-06-18", "2024-11-05"]
+NEW_PROTOCOL = "2026-07-28"
+
+
+def _is_new_protocol(msg: dict[str, Any]) -> bool:
+    """True when the request carries the 2026-07-28 per-request _meta version."""
+    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+    meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+    return meta.get("io.modelcontextprotocol/protocolVersion") == NEW_PROTOCOL
+
+
 def handle_message(msg: dict[str, Any]) -> dict[str, Any] | None:
-    """Process one JSON-RPC 2.0 request and return a response dict (or None for notifications)."""
+    """Process one JSON-RPC 2.0 request and return a response dict (or None for notifications).
+
+    Dual support: legacy initialize handshake (unchanged) and the
+    2026-07-28 stateless core (server/discover, per-request _meta, no
+    handshake required). This server keeps no per-connection state, so
+    stateless requests work exactly like legacy ones after initialize.
+    """
     has_id = "id" in msg and msg["id"] is not None
     req_id = msg.get("id")
     method = msg.get("method") if isinstance(msg.get("method"), str) else ""
+    new_protocol = _is_new_protocol(msg)
 
     if not has_id:
         return None
@@ -234,8 +252,24 @@ def handle_message(msg: dict[str, Any]) -> dict[str, Any] | None:
     if method == "ping":
         return _result(req_id, {})
 
+    if method == "server/discover":
+        return _result(
+            req_id,
+            {
+                "protocolVersions": SUPPORTED_PROTOCOLS,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": SERVER_NAME, "version": __version__},
+                "resultType": "complete",
+                "ttlMs": 60000,
+                "cacheScope": "private",
+            },
+        )
+
     if method == "tools/list":
-        return _result(req_id, {"tools": TOOL_SPECS})
+        result: dict[str, Any] = {"tools": TOOL_SPECS}
+        if new_protocol:
+            result.update({"resultType": "complete", "ttlMs": 60000, "cacheScope": "private"})
+        return _result(req_id, result)
 
     if method == "tools/call":
         params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
@@ -249,32 +283,32 @@ def handle_message(msg: dict[str, Any]) -> dict[str, Any] | None:
         elif isinstance(raw_args, dict):
             arguments = raw_args
         else:
-            return _result(
-                req_id,
-                {
-                    "content": [{"type": "text", "text": "Tool arguments must be a JSON object."}],
-                    "isError": True,
-                },
-            )
+            bad_args: dict[str, Any] = {
+                "content": [{"type": "text", "text": "Tool arguments must be a JSON object."}],
+                "isError": True,
+            }
+            if new_protocol:
+                bad_args["resultType"] = "complete"
+            return _result(req_id, bad_args)
         try:
             raw_out = handler(arguments)
             bounded = compact_payload(raw_out)
-            return _result(
-                req_id,
-                {
-                    "content": [
-                        {"type": "text", "text": json.dumps(bounded, ensure_ascii=False)}
-                    ]
-                },
-            )
+            ok_result: dict[str, Any] = {
+                "content": [
+                    {"type": "text", "text": json.dumps(bounded, ensure_ascii=False)}
+                ]
+            }
+            if new_protocol:
+                ok_result["resultType"] = "complete"
+            return _result(req_id, ok_result)
         except Exception as error:
-            return _result(
-                req_id,
-                {
-                    "content": [{"type": "text", "text": str(error)}],
-                    "isError": True,
-                },
-            )
+            err_result: dict[str, Any] = {
+                "content": [{"type": "text", "text": str(error)}],
+                "isError": True,
+            }
+            if new_protocol:
+                err_result["resultType"] = "complete"
+            return _result(req_id, err_result)
 
     return _error(req_id, -32601, f"Method not found: {method}")
 
