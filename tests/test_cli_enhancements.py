@@ -1,4 +1,5 @@
 from pathlib import Path
+
 from btl.service import run_audit_files, run_batch
 
 
@@ -6,9 +7,18 @@ def test_btl_batch_and_audit_files(tmp_path: Path) -> None:
     batch = run_batch(
         {
             "operations": [
-                {"op": "check-translation", "payload": {"source_text": "9.5 million people", "translation_text": "950만 명"}},
+                {
+                    "op": "check-translation",
+                    "payload": {
+                        "source_text": "9.5 million people",
+                        "translation_text": "950만 명",
+                    },
+                },
                 {"op": "analyze-claims", "payload": {"text": "Revenue rose 42% to $12M in 2025."}},
-                {"op": "diff-editions", "payload": {"before_text": "GDP rose 3.2%.", "after_text": "GDP rose 2.8%."}},
+                {
+                    "op": "diff-editions",
+                    "payload": {"before_text": "GDP rose 3.2%.", "after_text": "GDP rose 2.8%."},
+                },
             ]
         }
     )
