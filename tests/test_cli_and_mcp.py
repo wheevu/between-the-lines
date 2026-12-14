@@ -178,6 +178,7 @@ def test_mcp_skills_extension_serves_installed_skill() -> None:
         "skill://between-the-lines/SKILL.md",
         "skill://between-the-lines/references/details.md",
     ]
+    assert "resultType" not in resources["result"]
 
     read = handle_message(
         {
@@ -189,6 +190,36 @@ def test_mcp_skills_extension_serves_installed_skill() -> None:
     )
     assert read is not None
     assert read["result"]["contents"][0]["text"]
+
+    meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
+    new_resources = handle_message(
+        {"jsonrpc": "2.0", "id": 24, "method": "resources/list", "params": {"_meta": meta}}
+    )
+    assert new_resources is not None
+    assert new_resources["result"]["resultType"] == "complete"
+    assert new_resources["result"]["ttlMs"] == 60000
+    assert new_resources["result"]["cacheScope"] == "private"
+    assert len(new_resources["result"]["resources"]) == 2
+
+    new_templates = handle_message(
+        {"jsonrpc": "2.0", "id": 25, "method": "resources/templates/list", "params": {"_meta": meta}}
+    )
+    assert new_templates is not None
+    assert new_templates["result"]["resourceTemplates"] == []
+    assert new_templates["result"]["resultType"] == "complete"
+    assert new_templates["result"]["ttlMs"] == 60000
+
+    new_read = handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 26,
+            "method": "resources/read",
+            "params": {"_meta": meta, "uri": "skill://between-the-lines/SKILL.md"},
+        }
+    )
+    assert new_read is not None
+    assert new_read["result"]["resultType"] == "complete"
+    assert new_read["result"]["contents"][0]["text"]
 
 
 def test_live_stdio_mcp_subprocess_and_cli_binary() -> None:

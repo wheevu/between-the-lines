@@ -401,17 +401,28 @@ def handle_message(msg: dict[str, Any]) -> dict[str, Any] | None:
             }
             for f in _skill_files()
         ]
-        return _result(req_id, {"resources": resources})
+        list_result: dict[str, Any] = {"resources": resources}
+        if new_protocol:
+            list_result.update({"resultType": "complete", "ttlMs": 60000, "cacheScope": "private"})
+        return _result(req_id, list_result)
+
+    if method == "resources/templates/list":
+        templates_result: dict[str, Any] = {"resourceTemplates": []}
+        if new_protocol:
+            templates_result.update({"resultType": "complete", "ttlMs": 60000, "cacheScope": "private"})
+        return _result(req_id, templates_result)
 
     if method == "resources/read":
         params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
         uri = str(params.get("uri") or "")
         for f in _skill_files():
             if f["uri"] == uri:
-                return _result(
-                    req_id,
-                    {"contents": [{"uri": uri, "mimeType": "text/markdown", "text": f["content"]}]},
-                )
+                read_result: dict[str, Any] = {
+                    "contents": [{"uri": uri, "mimeType": "text/markdown", "text": f["content"]}]
+                }
+                if new_protocol:
+                    read_result["resultType"] = "complete"
+                return _result(req_id, read_result)
         return _error(req_id, -32602, f"Unknown resource: {uri}")
 
     if method == "tools/list":
