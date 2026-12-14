@@ -201,12 +201,14 @@ function drawDriftBridges(item, animate = false) {
   if (!channel || !svg || !layout) return;
 
   svg.replaceChildren();
-  channel.querySelectorAll(".bridge-tag").forEach((el) => el.remove());
+  channel.querySelectorAll(".bridge-tag, .bridge-tag-dock").forEach((el) => el.remove());
 
   const { bridges } = buildTranslationMarks(item);
   const chRect = channel.getBoundingClientRect();
   if (chRect.width === 0 || chRect.height === 0) return;
 
+  const compact = chRect.width < 520;
+  channel.classList.toggle("is-compact", compact);
   svg.setAttribute("viewBox", `0 0 ${chRect.width.toFixed(1)} ${chRect.height.toFixed(1)}`);
 
   const placements = [];
@@ -260,12 +262,12 @@ function drawDriftBridges(item, animate = false) {
       path.classList.add("is-drawing");
       window.setTimeout(() => {
         if (path.isConnected) path.style.strokeDashoffset = "0";
-      }, 60 + order * 110);
+      }, 90 + order * 165);
       window.setTimeout(() => {
         path.classList.remove("is-drawing");
         path.style.removeProperty("stroke-dasharray");
         path.style.removeProperty("stroke-dashoffset");
-      }, 680 + order * 110);
+      }, 960 + order * 165);
     }
 
     svg.append(svgEl("circle", {
@@ -308,6 +310,21 @@ function drawDriftBridges(item, animate = false) {
 
   // Sort left-to-right and gently separate horizontally close callouts.
   placements.sort((a, c) => a.midX - c.midX);
+  if (compact) {
+    const dock = document.createElement("div");
+    dock.className = "bridge-tag-dock";
+    placements.forEach((p) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `bridge-tag is-docked tone-${p.b.tone}${p.isFocused ? " is-focused" : ""}${p.isDimmed ? " is-dimmed" : ""}`;
+      btn.dataset.flagIdx = String(p.b.index);
+      btn.textContent = p.b.label;
+      dock.append(btn);
+    });
+    channel.append(dock);
+    return;
+  }
+
   let lastX = -999;
   let lastY = 0;
   placements.forEach((p) => {
@@ -464,7 +481,7 @@ function drawLineageFlow(animate = false) {
       path.style.strokeDasharray = String(len);
       path.style.strokeDashoffset = String(len);
       path.classList.add("is-drawing");
-      window.setTimeout(() => { if (path.isConnected) path.style.strokeDashoffset = "0"; }, 70 + i * 90);
+      window.setTimeout(() => { if (path.isConnected) path.style.strokeDashoffset = "0"; }, 100 + i * 140);
       window.setTimeout(() => {
         path.classList.remove("is-drawing");
         path.style.removeProperty("stroke-dasharray");
